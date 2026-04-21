@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect plugin slug
+        id: slug
+        run: |
+          SLUG=$(ls *.php | grep -v '^index.php$' | head -n 1 | sed 's/\.php$//')
+          if [ -z "$SLUG" ]; then
+            echo "::error::Could not detect plugin main file."
+            exit 1
+          fi
+          echo "slug=$SLUG" >> "$GITHUB_OUTPUT"
+          echo "Detected slug: $SLUG"
+
+      - name: Verify version consistency
+        run: |
+          SLUG="${{ steps.slug.outputs.slug }}"
+          TAG="${GITHUB_REF_NAME}"
+          HEADER_VERSION=$(grep -m 1 -E "^\s*\*\s*Version:" "$SLUG.php" | awk '{print $NF}' | tr -d '\r')
+          CONST_VERSION=$(grep -oE "_VERSION'\s*,\s*'[^']+'" "$SLUG.php" | head -n 1 | grep -oE "'[^']+'$" | tr -d "'")
+          README_VERSION=$(grep -m 1 -E "^Stable tag:" readme.txt | awk '{print $NF}' | tr -d '\r')
+          echo "Tag:           $TAG"
+          echo "Header:        $HEADER_VERSION"
+          echo "Constant:      $CONST_VERSION"
+          echo "readme.txt:    $README_VERSION"
+          if [ "$TAG" != "$HEADER_VERSION" ] || [ "$TAG" != "$CONST_VERSION" ] || [ "$TAG" != "$README_VERSION" ]; then
+            echo "::error::Version mismatch. Tag and all plugin versions must match."
+            exit 1
+          fi
+
+      - name: Build plugin zip
+        id: build
+        run: |
+          SLUG="${{ steps.slug.outputs.slug }}"
+          STAGE="/tmp/build/$SLUG"
+          mkdir -p "$STAGE"
+          rsync -a \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='bin' \
+            --exclude='node_modules' \
+            --exclude='.DS_Store' \
+            --exclude='*.zip' \
+            --exclude='.editorconfig' \
+            --exclude='.gitignore' \
+            ./ "$STAGE/"
+          cd /tmp/build
+          zip -rq "$GITHUB_WORKSPACE/$SLUG.zip" "$SLUG"
+          echo "zip=$SLUG.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.build.outputs.zip }}
+          generate_release_notes: true
